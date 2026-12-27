@@ -1,14 +1,9 @@
-// 若要改用雲端同步，請把自己的 Firebase Web 設定填入下方物件。
-// 未填寫時，系統會自動使用瀏覽器 localStorage 本機資料模式。
-window.CRAM_FIREBASE_CONFIG = null;
-
-/*
+// Firebase Web 設定（公開網站使用；資料存取由 Firestore Rules 控制）
 window.CRAM_FIREBASE_CONFIG = {
-  apiKey: "...",
-  authDomain: "...",
-  projectId: "...",
-  storageBucket: "...",
-  messagingSenderId: "...",
-  appId: "..."
+  apiKey: "AIzaSyAfNn-fPOnEEguzzrsqRttvM2JYrqre2xc",
+  authDomain: "cram-school-system.firebaseapp.com",
+  projectId: "cram-school-system",
+  storageBucket: "cram-school-system.firebasestorage.app",
+  messagingSenderId: "439109844925",
+  appId: "1:439109844925:web:28548839de740964051cd4"
 };
-*/
