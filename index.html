@@ -10,6 +10,7 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <!-- Vue 3 CDN -->
     <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <script src="./firebase-config.js"></script>
     <!-- MathJax for LaTeX Rendering -->
     <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
     <style>
@@ -2307,19 +2308,123 @@
 </div>
 
 <script type="module">
-import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-import { getFirestore, doc, setDoc, getDoc, updateDoc, deleteDoc, addDoc, onSnapshot, collection } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
-
 const { createApp, ref, computed, onMounted, nextTick, watch } = Vue;
 
 const appId = typeof __app_id !== 'undefined' ? __app_id : 'cram-school-prod';
-const firebaseConfig = JSON.parse(__firebase_config);
+const injectedConfig = typeof __firebase_config !== 'undefined' ? __firebase_config : null;
+const firebaseConfig = injectedConfig
+    ? (typeof injectedConfig === 'string' ? JSON.parse(injectedConfig) : injectedConfig)
+    : (window.CRAM_FIREBASE_CONFIG || null);
 
-// 初始化 Firebase / Firestore
-const fApp = initializeApp(firebaseConfig);
-const db = getFirestore(fApp);
-const auth = getAuth(fApp);
+let db, auth, doc, setDoc, getDoc, updateDoc, deleteDoc, addDoc, onSnapshot, collection;
+let signInAnonymously, signInWithCustomToken;
+
+if (firebaseConfig) {
+    const [{ initializeApp }, authMod, firestoreMod] = await Promise.all([
+        import("https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js"),
+        import("https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js"),
+        import("https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js")
+    ]);
+    const fApp = initializeApp(firebaseConfig);
+    db = firestoreMod.getFirestore(fApp);
+    auth = authMod.getAuth(fApp);
+    ({ signInAnonymously, signInWithCustomToken } = authMod);
+    ({ doc, setDoc, getDoc, updateDoc, deleteDoc, addDoc, onSnapshot, collection } = firestoreMod);
+} else {
+    // GitHub Pages／一般瀏覽器沒有 Gemini Canvas 注入的 Firebase 設定時，
+    // 改用 localStorage，避免程式在啟動階段直接中斷。填入 firebase-config.js 後會自動改用雲端資料庫。
+    console.warn('未設定 Firebase，讀冊家教學習系統以本機資料模式啟動。');
+    const storageKey = `cram-school-local-db:${appId}`;
+    const listeners = new Map();
+    const load = () => {
+        try { return JSON.parse(localStorage.getItem(storageKey) || '{}'); }
+        catch { return {}; }
+    };
+    const save = (data) => localStorage.setItem(storageKey, JSON.stringify(data));
+    const clone = (value) => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+    const makeDocSnap = (id, value) => ({
+        id,
+        exists: () => value !== undefined,
+        data: () => clone(value)
+    });
+    const makeCollectionSnap = (path, data) => ({
+        docs: Object.entries(data[path] || {}).map(([id, value]) => makeDocSnap(id, value))
+    });
+    const notify = (path) => {
+        const data = load();
+        const parentPath = path.split('/').slice(0, -1).join('/');
+        for (const [key, callbacks] of listeners.entries()) {
+            if (key === path) {
+                const id = path.split('/').at(-1);
+                callbacks.forEach(cb => cb(makeDocSnap(id, data[parentPath]?.[id])));
+            }
+            if (key === parentPath) {
+                callbacks.forEach(cb => cb(makeCollectionSnap(parentPath, data)));
+            }
+        }
+    };
+
+    db = { local: true };
+    auth = { local: true };
+    signInAnonymously = async () => ({ user: { uid: 'local-user' } });
+    signInWithCustomToken = signInAnonymously;
+    collection = (_db, ...segments) => ({ type: 'collection', path: segments.join('/') });
+    doc = (parent, ...segments) => {
+        const base = parent?.type === 'collection' ? parent.path : '';
+        const path = [base, ...segments].filter(Boolean).join('/');
+        return { type: 'doc', path, id: path.split('/').at(-1) };
+    };
+    getDoc = async (ref) => {
+        const data = load();
+        const parentPath = ref.path.split('/').slice(0, -1).join('/');
+        return makeDocSnap(ref.id, data[parentPath]?.[ref.id]);
+    };
+    setDoc = async (ref, value, options = {}) => {
+        const data = load();
+        const parentPath = ref.path.split('/').slice(0, -1).join('/');
+        data[parentPath] ||= {};
+        data[parentPath][ref.id] = options.merge
+            ? { ...(data[parentPath][ref.id] || {}), ...clone(value) }
+            : clone(value);
+        save(data); notify(ref.path);
+    };
+    updateDoc = async (ref, value) => {
+        const data = load();
+        const parentPath = ref.path.split('/').slice(0, -1).join('/');
+        if (!data[parentPath]?.[ref.id]) throw new Error(`找不到文件：${ref.path}`);
+        data[parentPath][ref.id] = { ...data[parentPath][ref.id], ...clone(value) };
+        save(data); notify(ref.path);
+    };
+    deleteDoc = async (ref) => {
+        const data = load();
+        const parentPath = ref.path.split('/').slice(0, -1).join('/');
+        if (data[parentPath]) delete data[parentPath][ref.id];
+        save(data); notify(ref.path);
+    };
+    addDoc = async (colRef, value) => {
+        const id = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+        const ref = doc(colRef, id);
+        await setDoc(ref, value);
+        return ref;
+    };
+    onSnapshot = (ref, callback, errorCallback) => {
+        try {
+            const callbacks = listeners.get(ref.path) || new Set();
+            callbacks.add(callback);
+            listeners.set(ref.path, callbacks);
+            const data = load();
+            if (ref.type === 'collection') callback(makeCollectionSnap(ref.path, data));
+            else {
+                const parentPath = ref.path.split('/').slice(0, -1).join('/');
+                callback(makeDocSnap(ref.id, data[parentPath]?.[ref.id]));
+            }
+            return () => callbacks.delete(callback);
+        } catch (error) {
+            errorCallback?.(error);
+            return () => {};
+        }
+    };
+}
 
 // 取得當地今日日期字串 YYYY-MM-DD
 const getTodayString = () => {
